@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>B0x Swap</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/ethers.umd.min.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <div class="tabs">
+    <a href="stake.html" class="tab">Stake</a>
+    <a href="swap.html" class="tab active">Swap</a>
+    <a href="orderWork.html" class="tab">Orders</a>
+    <a href="shop.html" class="tab">Shop</a>
+    <a href="links.html" class="tab">Contracts</a>
+    <a href="admin.html" class="tab">Admin</a>
+  </div>
+  <h1>Swap</h1>
+  <div class="subtitle">Finds the best price across every Uniswap 0xBTC pool, V1 to V4, and splits big orders between them.</div>
+
+  <div class="panel">
+    <h2>Wallet</h2>
+    <div id="walletDisconnected"><button class="primary" id="connectBtn">Connect Wallet</button></div>
+    <div id="walletConnected" class="hidden">
+      <div class="row"><span class="label">Address</span><span class="value" id="walletAddress">-</span></div>
+      <div class="row"><span class="label">Network</span><span class="value" id="networkStatus">-</span></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Swap</h2>
+    <div class="field">
+      <label>You pay <span class="maxlink" id="maxIn">MAX</span></label>
+      <select id="tokenIn"></select>
+      <input type="text" id="amountIn" placeholder="0.0" inputmode="decimal">
+      <div class="small-note">Balance: <span id="balIn">-</span></div>
+    </div>
+    <div class="flip-row"><button class="flip-btn" id="flipBtn" title="Flip direction">&#8645;</button></div>
+    <div class="field">
+      <label>You receive, estimated</label>
+      <select id="tokenOut"></select>
+      <input type="text" id="amountOut" placeholder="0.0" readonly>
+      <div class="small-note">Balance: <span id="balOut">-</span></div>
+    </div>
+    <div class="row"><span class="label">Route</span><span class="value" id="routeText">-</span></div>
+    <div id="splitList" class="small-note"></div>
+    <div class="row"><span class="label">B0x pool fee for this trade</span><span class="value" id="feeText">-</span></div>
+    <div class="status" id="feeNote"></div>
+    <div class="row"><span class="label">Minimum you receive</span><span class="value" id="minText">-</span></div>
+    <div class="small-note">The B0x pool's fee rises when a lot has recently been sold in the same direction, and big trades pay more. The minimum is set from a simulation of the exact transaction just before you sign.</div>
+    <div class="check"><input type="checkbox" id="allowSplit" checked><label for="allowSplit">Split big orders across pools</label></div>
+    <div class="field" style="margin-top:12px">
+      <label>Slippage tolerance (%)</label>
+      <input type="text" id="slippageInput" value="1">
+    </div>
+    <button class="primary" id="swapBtn" disabled>Connect wallet to swap</button>
+    <div class="status" id="swapStatus"></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const ETH = ethers.ZeroAddress;
+const DYNAMIC_FEE = 0x800000;
+const SPLIT_STEPS = 8;
+
+const TOKENS = [
+  { symbol: "B0x", address: CONFIG.b0x, decimals: 18 },
+  { symbol: "0xBTC", address: CONFIG.xbtc, decimals: 8 },
+  { symbol: "ETH", address: ETH, decimals: 18 },
+  { symbol: "WETH", address: CONFIG.weth, decimals: 18 },
+  { symbol: "USDC", address: CONFIG.usdc, decimals: 6 },
+];
+const bySymbol = (s) => TOKENS.find((t) => t.symbol === s);
+const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+const isEthLike = (a) => same(a, ETH) || same(a, CONFIG.weth);
+
+/**
+ * Every pool the router can use, each between 0xBTC and one other asset. `other` is the asset the pool
+ * itself holds (ETH or WETH); the router converts between the two as needed.
+ */
+const POOLS = [
+  { name: "B0x pool (Uniswap V4)", version: 4, other: CONFIG.b0x, fee: DYNAMIC_FEE, tickSpacing: 60, hooks: CONFIG.hook },
+  { name: "Uniswap V4 0.01%", version: 4, other: ETH, fee: 100, tickSpacing: 1, hooks: ETH },
+  { name: "Uniswap V3 1%", version: 3, other: CONFIG.weth, fee: 10000 },
+  { name: "Uniswap V3 0.3%", version: 3, other: CONFIG.weth, fee: 3000 },
+  { name: "Uniswap V2", version: 2, other: CONFIG.weth, fee: 0 },
+  { name: "Uniswap V1", version: 1, other: ETH, fee: 0 },
+  { name: "Uniswap V3 1% (USDC)", version: 3, other: CONFIG.usdc, fee: 10000 },
+];
+if (CONFIG.wethPoolHook) {
+  POOLS.splice(1, 0, { name: "0xBTC/WETH pool (Uniswap V4)", version: 4, other: CONFIG.weth, fee: DYNAMIC_FEE, tickSpacing: 60, hooks: CONFIG.wethPoolHook });
+}
+// Our 0xBTC/WETH staking vault's pool
+if (CONFIG.wethHook) {
+  POOLS.splice(1, 0, { name: "0xBTC/WETH staking pool (Uniswap V4)", version: 4, other: CONFIG.weth, fee: DYNAMIC_FEE, tickSpacing: 60, hooks: CONFIG.wethHook });
+}
+
+/** Pools between 0xBTC and `token`, counting ETH and WETH as the same asset */
+function poolsFor(token) {
+  return POOLS.filter((p) => same(p.other, token) || (isEthLike(token) && isEthLike(p.other)));
+}
+
+/** The router's hop for selling `from` into `pool` (one side is always 0xBTC) */
+function hopOf(pool, sellingXbtc) {
+  return [pool.version, sellingXbtc ? CONFIG.xbtc : pool.other, sellingXbtc ? pool.other : CONFIG.xbtc,
+    pool.fee || 0, pool.tickSpacing || 0, pool.hooks || ETH];
+}
+
+let plan = null;
+let quoteId = 0;
+
+function fill(select, chosen) {
+  for (const t of TOKENS) { const o = document.createElement("option"); o.value = t.symbol; o.textContent = t.symbol; select.append(o); }
+  select.value = chosen;
+}
+fill($("tokenIn"), "ETH");
+fill($("tokenOut"), "B0x");
+
+const ROUTER_IFACE = new ethers.Interface(ABI.router);
+
+/** The quote call for one hop through one pool */
+function quoteCall(pool, sellingXbtc, amount) {
+  const hop = hopOf(pool, sellingXbtc);
+  return { target: CONFIG.router, iface: ROUTER_IFACE, method: "quoteRoute", args: [hop[1], hop[2], [hop], amount] };
+}
+
+/** Quotes many (pool, direction, amount) at once in Multicall3 batches. A pool that cannot quote gives 0. */
+async function quoteMany(requests) {
+  const live = requests.filter((r) => r.amount > 0n);
+  const res = await multicall(live.map((r) => quoteCall(r.pool, r.sellingXbtc, r.amount)));
+  let k = 0;
+  return requests.map((r) => (r.amount > 0n ? (res[k++] ?? 0n) : 0n));
+}
+
+async function quoteHop(pool, sellingXbtc, amount) {
+  return (await quoteMany([{ pool, sellingXbtc, amount }]))[0];
+}
+
+/**
+ * Splits `amount` across `pools` for one leg, a step at a time, each step to the pool that pays most for it.
+ * Quotes every pool at every step size up front, so this is one round of parallel calls.
+ */
+async function splitLeg(pools, sellingXbtc, amount, allowSplit) {
+  const steps = allowSplit ? SPLIT_STEPS : 1;
+  const sizes = Array.from({ length: steps }, (_, k) => (amount * BigInt(k + 1)) / BigInt(steps));
+  // Every pool at every size, in a few Multicall3 calls instead of one call each
+  const flat = await quoteMany(pools.flatMap((p) => sizes.map((amount) => ({ pool: p, sellingXbtc, amount }))));
+  const table = pools.map((_, i) => flat.slice(i * steps, (i + 1) * steps));
+  if (!allowSplit) {
+    let best = -1;
+    pools.forEach((p, i) => { if (best < 0 || table[i][0] > table[best][0]) best = i; });
+    return best < 0 || table[best][0] === 0n ? null : { parts: [{ pool: pools[best], steps: 1, out: table[best][0] }], out: table[best][0], steps: 1 };
+  }
+  const used = pools.map(() => 0);
+  const outOf = (i, k) => (k === 0 ? 0n : table[i][k - 1]);
+  for (let step = 0; step < steps; step++) {
+    let best = -1, gain = -1n;
+    for (let i = 0; i < pools.length; i++) {
+      if (used[i] >= steps) continue;
+      const next = outOf(i, used[i] + 1);
+      if (next === 0n) continue;
+      const g = next - outOf(i, used[i]);
+      if (g > gain) { gain = g; best = i; }
+    }
+    if (best < 0) return null;
+    used[best]++;
+  }
+  const parts = [];
+  let out = 0n;
+  pools.forEach((p, i) => { if (used[i]) { const o = outOf(i, used[i]); parts.push({ pool: p, steps: used[i], out: o }); out += o; } });
+  // Never worse than putting everything in the single best pool, which the table already quoted.
+  let best = -1;
+  pools.forEach((p, i) => { if (best < 0 || table[i][steps - 1] > table[best][steps - 1]) best = i; });
+  if (best >= 0 && table[best][steps - 1] > out) {
+    return { parts: [{ pool: pools[best], steps, out: table[best][steps - 1] }], out: table[best][steps - 1], steps };
+  }
+  return { parts, out, steps };
+}
+
+/**
+ * Plans a trade. Every route runs through 0xBTC: a leg from the input to 0xBTC and a leg from 0xBTC to the
+ * output, either of which is skipped when that side is 0xBTC. Only ETH/WETH legs have several pools, so at
+ * most one leg is split; the other leg is quoted once for the whole amount.
+ */
+async function makePlan(a, b, amount, allowSplit) {
+  const xbtc = CONFIG.xbtc;
+  const legIn = same(a.address, xbtc) ? null : poolsFor(a.address);
+  const legOut = same(b.address, xbtc) ? null : poolsFor(b.address);
+  if ((legIn && !legIn.length) || (legOut && !legOut.length)) throw new Error("No pools for this pair");
+
+  // Only an ETH/WETH leg has several pools. If the input side does, split it; otherwise split the output side.
+  const splitFirst = !!legIn && legIn.length > 1;
+  let split, xbtcAmount, out;
+  if (splitFirst) {
+    split = await splitLeg(legIn, false, amount, allowSplit);
+    if (!split) throw new Error("No liquidity");
+    xbtcAmount = split.out;
+    out = legOut ? await quoteHop(legOut[0], true, xbtcAmount) : xbtcAmount;
+  } else {
+    xbtcAmount = legIn ? await quoteHop(legIn[0], false, amount) : amount;
+    if (legOut) {
+      split = await splitLeg(legOut, true, xbtcAmount, allowSplit);
+      if (!split) throw new Error("No liquidity");
+      out = split.out;
+    } else {
+      split = { parts: [{ pool: legIn[0], steps: 1 }], steps: 1 };
+      out = xbtcAmount;
+    }
+  }
+  if (!out) throw new Error("No liquidity");
+
+  // One router route per pool on the split leg, with amounts in the input token. They are exact when the
+  // input side is split, and in proportion when the output side is, since the first leg is one shared pool.
+  const routes = [], amounts = [], labels = [];
+  let assigned = 0n;
+  split.parts.forEach((part, i) => {
+    const hops = [];
+    if (legIn) hops.push(hopOf(splitFirst ? part.pool : legIn[0], false));
+    if (legOut) hops.push(hopOf(splitFirst ? legOut[0] : part.pool, true));
+    const last = i === split.parts.length - 1;
+    const share = last ? amount - assigned : (amount * BigInt(part.steps)) / BigInt(split.steps);
+    assigned += share;
+    routes.push(hops);
+    amounts.push(share);
+    labels.push({ name: part.pool.name, pct: Math.round((part.steps * 100) / split.steps) });
+  });
+  const shared = splitFirst ? (legOut ? legOut[0].name : null) : (legIn && legOut ? legIn[0].name : null);
+  return { a, b, amount, out, routes, amounts, labels, shared, xbtcAmount, legIn, legOut };
+}
+
+function describe(p) {
+  const path = [p.a.symbol];
+  if (p.legIn) path.push("0xBTC");
+  if (p.legOut) path.push(p.b.symbol); else if (!path.includes(p.b.symbol)) path.push(p.b.symbol);
+  $("routeText").textContent = [...new Set(path)].join(" > ");
+  const lines = p.labels.map((l) => `${l.pct}% through ${l.name}`);
+  if (p.shared) lines.push(`all of it through ${p.shared}`);
+  $("splitList").textContent = lines.join(" · ");
+}
+
+async function quote() {
+  const id = ++quoteId;
+  const a = bySymbol($("tokenIn").value), b = bySymbol($("tokenOut").value);
+  const amount = parseAmount($("amountIn").value, a.decimals);
+  plan = null;
+  $("amountOut").value = "";
+  for (const k of ["minText", "feeText", "routeText"]) $(k).textContent = "-";
+  clearStatus($("feeNote"));
+  $("splitList").textContent = "";
+  const btn = $("swapBtn");
+  if (!App.user) return;
+  if (a === b || (isEthLike(a.address) && isEthLike(b.address))) { btn.disabled = true; btn.textContent = a === b ? "Choose two different tokens" : "Wrap or unwrap in your wallet"; return; }
+  if (amount === 0n) { btn.disabled = true; btn.textContent = "Enter an amount"; return; }
+  btn.disabled = true; btn.textContent = "Finding the best route...";
+  try {
+    const p = await makePlan(a, b, amount, $("allowSplit").checked);
+    if (id !== quoteId) return;
+    plan = p;
+    $("amountOut").value = ethers.formatUnits(p.out, b.decimals);
+    $("minText").textContent = "about " + fmt(minusSlippage(p.out, slippageBps($("slippageInput"))), b.decimals, 6) + " " + b.symbol;
+    describe(p);
+    btn.disabled = false; btn.textContent = "Swap";
+    await showFee(p);
+    await showPhaseIn(p).catch(() => {});
+  } catch (e) {
+    if (id !== quoteId) return;
+    btn.disabled = true; btn.textContent = "No route available";
+    setStatus($("swapStatus"), "error", errorText(e));
+  }
+}
+
+/** The B0x pool's size fee for what this trade sells into it */
+let b0xFeeAboveBase = false;
+async function showFee(p) {
+  b0xFeeAboveBase = false;
+  const usesB0x = same(p.a.address, CONFIG.b0x) || same(p.b.address, CONFIG.b0x);
+  if (!usesB0x) { $("feeText").textContent = "Not used"; return; }
+  const sold = same(p.a.address, CONFIG.b0x) ? CONFIG.b0x : CONFIG.xbtc;
+  const into = same(p.a.address, CONFIG.b0x) ? p.amount : p.xbtcAmount;
+  const pips = await hook().previewSwapFee(same(sold, token0), -into);
+  $("feeText").textContent = (Number(pips) / 10000).toLocaleString() + "%";
+  b0xFeeAboveBase = pips > (await hook().BASE_FEE_PIPS());
+}
+
+/**
+ * Our hooks count newly deposited liquidity toward the size fee gradually, over LIQUIDITY_DELAY (a day), so a
+ * deposit made just before a swap cannot shrink that swap's fee. Until it is fully counted, the pool looks smaller
+ * to the fee and big trades pay more. This says so, for each of our pools the trade goes through.
+ */
+async function showPhaseIn(p) {
+  // The B0x pool's fee is shown above, so only mention it when it is above the base fee, where the delay can
+  // be what raised it. The 0xBTC/WETH staking pool's fee is not shown, so always mention that one.
+  const ours = [[CONFIG.hook, "B0x pool", b0xFeeAboveBase], [CONFIG.wethHook, "0xBTC/WETH staking pool", true]].filter(([h, , show]) => h && show);
+  const used = ours.filter(([h]) => p.routes.some((hops) => hops.some((hop) => same(String(hop[5]), h))));
+  const lines = [];
+  const now = BigInt(Math.floor(Date.now() / 1000) + chainClockOffset);
+  for (const [address, name] of used) {
+    const h = contract(address, ABI.hook);
+    const [from, to, since, delay] = await Promise.all([h.countedFrom(), h.countedTo(), h.countedSince(), h.LIQUIDITY_DELAY()]);
+    if (since === 0n || to === 0n || now >= since + delay) continue;
+    const elapsed = now > since ? now - since : 0n;
+    const counted = from + ((to - from) * elapsed) / delay;
+    if (counted >= to) continue;
+    const pct = Number((counted * 10000n) / to) / 100;
+    const when = new Date(Number(since + delay) * 1000).toLocaleString();
+    lines.push(`The ${name}'s fee counts only ${pct.toLocaleString()}% of its liquidity right now. Liquidity deposited in the last day is counted gradually, so that nobody can deposit just before a swap to make it cheaper. The pool's full size counts from ${when}, and big trades pay less then.`);
+  }
+  if (lines.length) setStatus($("feeNote"), "warn", lines.join(" "));
+}
+
+async function balanceOf(t) {
+  return same(t.address, ETH) ? App.provider.getBalance(App.user) : erc20(t.address).balanceOf(App.user);
+}
+
+async function refreshBalances() {
+  if (!App.user) return;
+  const a = bySymbol($("tokenIn").value), b = bySymbol($("tokenOut").value);
+  const [ba, bb] = await Promise.all([balanceOf(a), balanceOf(b)]);
+  $("balIn").textContent = fmt(ba, a.decimals);
+  $("balIn").dataset.raw = ba.toString();
+  $("balOut").textContent = fmt(bb, b.decimals);
+}
+
+/** Sends the plan. Simulates the exact transaction first, and sets the minimum from that. */
+async function swap() {
+  const status = $("swapStatus");
+  clearStatus(status);
+  if (!plan) return setStatus(status, "error", "Enter an amount and wait for the route.");
+  const p = plan;
+  const btn = $("swapBtn");
+  btn.disabled = true;
+  try {
+    if (!same(p.a.address, ETH)) await ensureAllowance(status, p.a.address, CONFIG.router, p.amount, p.a.symbol);
+    const rt = router();
+    const value = same(p.a.address, ETH) ? p.amount : 0n;
+    const single = p.routes.length === 1;
+    const args = (min) => single
+      ? [p.a.address, p.b.address, p.routes[0], p.amount, min, App.user, deadline(), { value }]
+      : [p.a.address, p.b.address, p.routes, p.amounts, min, App.user, deadline(), { value }];
+    const fn = single ? rt.swapRoute : rt.swapSplitRoutes;
+    setStatus(status, "info", "Checking the exact trade...");
+    // The minimum below comes from the price right now, so make sure that is still the price the user agreed to:
+    // otherwise someone moving it after the quote would lower the minimum too. Quotes are compared with quotes,
+    // because a split trade's quote can be a little above what it really pays.
+    const fresh = await makePlan(p.a, p.b, p.amount, $("allowSplit").checked);
+    if (fresh.out < minusSlippage(p.out, slippageBps($("slippageInput")))) {
+      if (plan === p) {
+        plan = fresh;
+        $("amountOut").value = ethers.formatUnits(fresh.out, p.b.decimals);
+        $("minText").textContent = "about " + fmt(minusSlippage(fresh.out, slippageBps($("slippageInput"))), p.b.decimals, 6) + " " + p.b.symbol;
+        describe(fresh);
+      }
+      setStatus(status, "warn", "The price moved since your quote. Check the new amount, then press Swap again to accept it.");
+      btn.disabled = false;
+      return;
+    }
+    let simulated;
+    try {
+      simulated = await fn.staticCall(...args(0n));
+    } catch {
+      // Right after an approval the node can briefly answer from the block before it. Try once more.
+      await new Promise((r) => setTimeout(r, 1500));
+      simulated = await fn.staticCall(...args(0n));
+    }
+    const min = minusSlippage(simulated, slippageBps($("slippageInput")));
+    $("minText").textContent = fmt(min, p.b.decimals, 6) + " " + p.b.symbol;
+    await sendTx(status, "Swap", fn(...args(min)));
+    $("amountIn").value = "";
+    await refreshBalances();
+    await quote();
+  } catch (e) {
+    setStatus(status, "error", errorText(e));
+    btn.disabled = false;
+  }
+}
+
+App.onConnect = async () => { await refreshBalances(); await quote(); };
+let timer;
+$("amountIn").addEventListener("input", () => { clearTimeout(timer); clearStatus($("swapStatus")); timer = setTimeout(quote, 500); });
+$("slippageInput").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(quote, 500); });
+$("allowSplit").addEventListener("change", quote);
+for (const id of ["tokenIn", "tokenOut"]) $(id).addEventListener("change", () => { refreshBalances(); quote(); });
+$("flipBtn").addEventListener("click", () => {
+  const a = $("tokenIn").value;
+  $("tokenIn").value = $("tokenOut").value;
+  $("tokenOut").value = a;
+  refreshBalances(); quote();
+});
+$("maxIn").addEventListener("click", () => {
+  const a = bySymbol($("tokenIn").value);
+  let raw = BigInt($("balIn").dataset.raw || "0");
+  if (a.symbol === "ETH") raw = raw > 10n ** 16n ? raw - 10n ** 16n : 0n; // leave some ETH for gas
+  $("amountIn").value = ethers.formatUnits(raw, a.decimals);
+  quote();
+});
+$("swapBtn").addEventListener("click", swap);
+</script>
+</body>
+</html>

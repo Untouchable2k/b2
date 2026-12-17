@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>B0x Contracts</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/ethers.umd.min.js"></script>
+<script src="config.js"></script>
+<script src="chainlist.js"></script>
+<script src="shops.js"></script>
+<script src="chains.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <div class="tabs">
+    <a href="stake.html" class="tab">Stake</a>
+    <a href="swap.html" class="tab">Swap</a>
+    <a href="orderWork.html" class="tab">Orders</a>
+    <a href="shop.html" class="tab">Shop</a>
+    <a href="links.html" class="tab active">Contracts</a>
+    <a href="admin.html" class="tab">Admin</a>
+  </div>
+  <h1>Contracts</h1>
+  <div class="subtitle">The V1 and new B0x tokens share a name and symbol. Always check the address.</div>
+  <div class="panel" id="list"></div>
+  <div class="panel">
+    <h2>Old V1 tokens</h2>
+    <div class="small-note">These are not the new tokens.</div>
+    <div class="row"><span class="label">V1 B0x on Ethereum</span><a class="value addr" style="color:inherit" href="https://etherscan.io/address/0x1F8f212540B31b37f40D8C57b5c7d8b55bf25919" target="_blank" rel="noopener">0x1F8f212540B31b37f40D8C57b5c7d8b55bf25919</a></div>
+    <div class="row"><span class="label">V1 B0x on Base</span><a class="value addr" style="color:inherit" href="https://basescan.org/address/0x6B19E31C1813cD00b0d47d798601414b79A3e8AD" target="_blank" rel="noopener">0x6B19E31C1813cD00b0d47d798601414b79A3e8AD</a></div>
+  </div>
+</div>
+<script>
+const NAMES = [["b0x","B Zero X (B0x)"],["rightsTo0xBitcoin","RightsTo0xBitcoin (R0xBTC)"],["xbtc","0xBitcoin (0xBTC)"],["vault","B0x/0xBTC staking vault (vB0xLP)"],["hook","B0x/0xBTC Uniswap V4 hook"],["wethVault","0xBTC/WETH staking vault (v0xBTCWETH)"],["wethHook","0xBTC/WETH Uniswap V4 hook"],["router","Swap router"],["mining","Proof of Work mining"],["orders","Address orders"],["shop","Address shop"],["addressLauncher","Address launcher"]];
+const list = document.getElementById("list");
+for (const [key, name] of NAMES) {
+  if (!CONFIG[key]) continue;
+  const row = document.createElement("div"); row.className = "row";
+  const l = document.createElement("span"); l.className = "label"; l.textContent = name;
+  const a = document.createElement("a"); a.className = "value addr"; a.style.color = "inherit";
+  a.href = ({ 11155111: "https://sepolia.etherscan.io" }[CONFIG.chainId] || "https://etherscan.io") + "/address/" + CONFIG[key]; a.target = "_blank"; a.rel = "noopener"; a.textContent = CONFIG[key];
+  row.append(l, a); list.append(row);
+}
+</script>
+</body>
+</html>

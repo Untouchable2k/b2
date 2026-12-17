@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>B0x Address Shop</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/ethers.umd.min.js"></script>
+<script src="config.js"></script>
+<script src="chainlist.js"></script>
+<script src="shops.js"></script>
+<script src="chains.js"></script>
+<script src="app.js"></script>
+<script src="orderTemplate.js"></script>
+<script src="solcVersions.js"></script>
+<script src="addresses.js"></script>
+<script src="anychain.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <div class="tabs">
+    <a href="stake.html" class="tab">Stake</a>
+    <a href="swap.html" class="tab">Swap</a>
+    <a href="orderWork.html" class="tab">Orders</a>
+    <a href="shop.html" class="tab active">Shop</a>
+    <a href="links.html" class="tab">Contracts</a>
+    <a href="admin.html" class="tab">Admin</a>
+  </div>
+  <h1>Address shop</h1>
+  <div class="subtitle">Buy an address that miners already found, then launch any contract there whenever you like.</div>
+  <div class="panel" id="chainPanel">
+    <label for="chain">Chain</label>
+    <select id="chain"></select>
+    <div class="small-note">Every chain has its own shop with its own addresses.</div>
+    <div id="setup" class="hidden">
+      <div class="status show info" id="setupWhy"></div>
+      <button class="primary" id="setupBtn" disabled>Connect wallet to launch it</button>
+      <div class="status" id="setupStatus"></div>
+    </div>
+  </div>
+  <div class="status" id="siteNote" style="margin:0 0 16px"></div>
+
+  <div class="panel">
+    <div class="stats">
+      <div class="stat"><b id="statSale">-</b><span>for sale</span></div>
+      <div class="stat"><b id="statFloor">-</b><span>lowest price</span></div>
+      <div class="stat"><b id="statAll">-</b><span>found so far</span></div>
+      <div class="stat"><b id="statLaunched">-</b><span>launched</span></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Wallet</h2>
+    <div id="walletDisconnected"><button class="primary" id="connectBtn">Connect Wallet</button>
+      <div class="small-note">You can look around without connecting.</div></div>
+    <div id="walletConnected" class="hidden">
+      <div class="row"><span class="label">Address</span><span class="value" id="walletAddress">-</span></div>
+      <div class="row"><span class="label">Network</span><span class="value" id="networkStatus">-</span></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Addresses</h2>
+    <div class="filters" id="filters"></div>
+    <div class="split">
+      <div><label for="search">Contains</label><input type="text" id="search" placeholder="for example 0000000000 or c0ffee" autocomplete="off" spellcheck="false"></div>
+      <div><label for="sort">Sort by</label><select id="sort"><option value="rare">Rarest first</option><option value="cheap">Cheapest first</option><option value="new">Newest first</option></select></div>
+    </div>
+    <div class="status" id="listStatus"></div>
+    <div id="list"><div class="small-note">Loading addresses...</div></div>
+    <button class="secondary hidden" id="moreBtn">Show more</button>
+    <div class="small-note">Each address is an NFT and has never been used. It works on <b class="chainName">this chain</b> only, and nobody can ever use it on another chain, not even the seller. It is for a contract, not a normal wallet, and has no private key. Launching uses up the NFT. Want one address on every chain? <a href="orderWork.html" style="color:inherit">Order it</a>.</div>
+  </div>
+
+  <div class="panel">
+    <h2>Sell what you mined</h2>
+    <div class="small-note" style="margin:0 0 12px">The mining script saves good addresses in a file while it mines B0x. Only the wallet that mined them can sell them, and only on the chain they were mined for. The first time, your wallet also asks you to sign: that lets this shop hand your addresses to buyers, and cannot be taken back.</div>
+    <label for="findsFile">Your finds file (deployments/shop-finds.jsonl)</label>
+    <input type="file" id="findsFile">
+    <div id="findsList"></div>
+    <button class="primary hidden" id="addBtn" disabled>Add to the shop</button>
+    <div class="status" id="sellStatus"></div>
+    <details style="margin-top:14px"><summary>Mine addresses to sell, with a GPU</summary>
+      <div class="preview" id="minerCommand"></div>
+      <div class="small-note">Mines B0x as usual and keeps every address with at least 10 zeros, or 11 of another digit, at the front or the end. Add --words deadbeef00,c0ffeec0ffee to look for words too.</div>
+    </details>
+  </div>
+</div>
+<script>
+"use strict";
+const SHOP_ABI = [
+  "function count() view returns (uint256)", "function list(uint256,uint256) view returns (tuple(address mined, address holder, address miner, uint256 price)[])",
+  "function add(bytes32,uint96[],uint256[],bytes)", "function setPrice(uint256,uint256)", "function buy(uint256) payable", "function launch(uint256,bytes) payable returns (address)",
+];
+const MARKET_ABI = ["function approvedMarket(address,address) view returns (bool)", "function addressOf(address,bytes32,bytes32,bytes32) view returns (address)", "function LOADER_HASH() view returns (bytes32)"];
+const PAGE = 20, MAX_ADD = 50;
+const ready = !!(CONFIG.shop && CONFIG.addressLauncher);
+const readShop = ready && new ethers.Contract(CONFIG.shop, SHOP_ABI, reader), readLauncher = ready && new ethers.Contract(CONFIG.addressLauncher, MARKET_ABI, reader);
+const writeShop = () => new ethers.Contract(CONFIG.shop, SHOP_ABI, App.signer);
+const State = { items: [], filter: "sale", shown: PAGE, onNetwork: false, busy: 0, finds: [] };
+
+/* ---------- how rare an address is ---------- */
+
+const WORDS = /^(deadbeef|c0ffee|cafebabe|cafe|facefeed|feedface|facade|decade|defaced|b0bb1e|b0b0|ba5eba11|badc0de|1337|1234567890?|123456|abcdef)+/;
+/** What is special about 40 hex digits: which part, and about how many bits of luck it took */
+function rarity(a) {
+  let front = 1, end = 1; while (front < 40 && a[front] === a[0]) front++; while (end < 40 && a[39 - end] === a[39]) end++;
+  const score = (n, d) => 4 * (d === "0" ? n : n - 1), options = [
+    { bits: score(front, a[0]), from: 0, to: front, text: `${front} ${a[0] === "0" ? "zeros" : a[0] + "s"} at the front` },
+    { bits: score(end, a[39]), from: 40 - end, to: 40, text: `${end} ${a[39] === "0" ? "zeros" : a[39] + "s"} at the end` }];
+  const word = a.match(WORDS); if (word) options.push({ bits: 4 * word[0].length, from: 0, to: word[0].length, text: `starts with ${word[0]}` });
+  return options.reduce((x, y) => (y.bits > x.bits ? y : x));
+}
+function addressNode(address, r) {
+  const text = address.slice(2).toLowerCase(), out = el("span", "", "0x");
+  if (r.bits < 12) { out.append(text); return out; }
+  out.append(text.slice(0, r.from), el("b", "fixed", text.slice(r.from, r.to)), text.slice(r.to)); return out;
+}
+
+/* ---------- reading the shop ---------- */
+
+/** Offers to put what is missing on this chain, one step at a time. True once the shop is there. */
+async function setup() {
+  const part = await missingPart(true), box = $("setup"); box.classList.toggle("hidden", !part);
+  if (!part) return true;
+  $("setupWhy").textContent = part.why;
+  const b = $("setupBtn"); b.textContent = App.user && State.onNetwork ? part.label : "Connect wallet to launch it"; b.disabled = !State.onNetwork;
+  b.onclick = async () => {
+    b.disabled = true; State.busy++;
+    try { await part.run($("setupStatus")); await refresh(); } catch (e) { setStatus($("setupStatus"), "error", errorText(e)); }
+    State.busy--; b.disabled = false;
+  };
+  return false;
+}
+
+async function refresh() {
+  if (!ready) return;
+  const status = $("listStatus");
+  try {
+    if (!(await setup())) { State.items = []; clearStatus(status); draw(); $("list").textContent = ""; $("list").append(el("div", "small-note", `There is no shop on ${CHAIN_NAME} yet.`)); return; }
+    const count = Number(await readShop.count()), items = [];
+    for (let i = 0; i < count; i += 200) items.push(...await readShop.list(i, 200));
+    State.items = items.map((x, order) => ({ id: BigInt(x.mined), address: x.mined, owner: x.holder, miner: x.miner, price: x.price, launched: BigInt(x.holder) === 0n, order, rare: rarity(x.mined.slice(2).toLowerCase()) }));
+    const sale = State.items.filter((x) => x.price > 0n);
+    $("statSale").textContent = String(sale.length); $("statAll").textContent = String(State.items.length); $("statLaunched").textContent = String(State.items.filter((x) => x.launched).length);
+    $("statFloor").textContent = sale.length ? eth(sale.reduce((m, x) => (x.price < m ? x.price : m), sale[0].price)) : "-";
+    clearStatus(status); draw();
+  } catch (e) { setStatus(status, "error", "Could not load the shop: " + errorText(e)); if (!State.items.length) $("list").textContent = ""; }
+}
+
+const mineNow = (x) => App.user && !x.launched && same(x.owner, App.user);
+const FILTERS = { sale: ["For sale", (x) => x.price > 0n], mine: ["Mine", mineNow], all: ["All unused", (x) => !x.launched], launched: ["Launched", (x) => !!x.launched] };
+
+function draw() {
+  const f = $("filters"); f.textContent = "";
+  for (const [key, [name, test]] of Object.entries(FILTERS)) {
+    if (key === "mine" && !App.user) continue;
+    const b = el("button", "secondary" + (State.filter === key ? " active" : ""), `${name} ${State.items.filter(test).length}`);
+    b.addEventListener("click", () => { State.filter = key; State.shown = PAGE; draw(); }); f.append(b);
+  }
+  const want = $("search").value.trim().toLowerCase().replace(/^0x/, ""), sort = $("sort").value;
+  const rows = State.items.filter((x) => FILTERS[State.filter][1](x) && x.address.toLowerCase().slice(2).includes(want));
+  const cost = (x) => (x.price > 0n ? x.price : 1n << 255n);
+  rows.sort((a, b) => (sort === "rare" ? b.rare.bits - a.rare.bits : sort === "cheap" ? (cost(a) < cost(b) ? -1 : cost(a) > cost(b) ? 1 : 0) : 0) || b.order - a.order);
+  const box = $("list"); box.textContent = "";
+  if (!rows.length) box.append(el("div", "small-note", want ? "No address like that here." : State.filter === "sale" ? "Nothing is for sale right now." : State.filter === "mine" ? "You do not have any addresses yet." : "Nothing here yet."));
+  for (const x of rows.slice(0, State.shown)) box.append(card(x));
+  $("moreBtn").classList.toggle("hidden", rows.length <= State.shown);
+}
+
+function card(x) {
+  const c = el("div", "order"), head = el("div", "head"), mine = mineNow(x); c.dataset.address = x.address;
+  const title = el("strong", "", x.rare.bits >= 12 ? x.rare.text : "Plain address");
+  if (x.launched) title.append(el("span", "tag launched", "Launched")); else if (mine) title.append(el("span", "tag filled", "Yours"));
+  head.append(title, el("strong", "", x.launched ? "" : x.price > 0n ? eth(x.price) : "Not for sale")); c.append(head);
+  const a = el("div", "pattern"); a.append(link("/address/" + x.address, "")); a.firstChild.append(addressNode(x.address, x.rare)); c.append(a);
+  const row = (label, value) => { const r = el("div", "row"), v = el("span", "value"); v.append(value); r.append(el("span", "label", label), v); c.append(r); };
+  if (x.rare.bits >= 12) row("Work to find", aboutSpan(secondsFor(x.rare.bits)) + " for " + GPU_NAME);
+  if (!x.launched) row("Owner", link("/address/" + x.owner, mine ? "You" : same(x.owner, x.miner) ? short(x.owner) + " (found it)" : short(x.owner)));
+  if (x.launched && EXPLORER) { const d = el("details"); d.append(el("summary", "", "Source code on the explorer"), el("div", "small-note", COPY_HELP + " A simple token or a proxy from this page is usually recognised already.")); c.append(d); }
+  if (State.onNetwork && !x.launched) actions(c, x, mine);
+  return c;
+}
+
+function actions(c, x, mine) {
+  const bar = el("div", "actions"), status = el("div", "status"); let open = false;
+  const add = (text, primary, fn) => {
+    const b = el("button", (primary ? "primary" : "secondary") + " small", text);
+    b.addEventListener("click", async () => {
+      b.disabled = true; State.busy++;
+      try { if (await fn() !== false) { State.busy--; await refresh(); return; } } catch (e) { setStatus(status, "error", errorText(e)); setTimeout(() => { State.busy--; }, 30000); b.disabled = false; return; }
+      b.disabled = false; State.busy--;
+    }); bar.append(b);
+  };
+  if (!mine && x.price > 0n) add("Buy for " + eth(x.price), true, async () => {
+    if (!confirm(`Buy ${x.address} for ${eth(x.price)} on ${CHAIN_NAME}? It works on ${CHAIN_NAME} only. Nobody can ever use it on another chain.`)) return false;
+    // Check with the chain first: it may have been sold, repriced or launched since this page loaded
+    await writeShop().buy.staticCall(x.id, { value: x.price });
+    await sendTx(status, "Buy", writeShop().buy(x.id, { value: x.price })); State.filter = "mine";
+  });
+  if (mine) {
+    add("Launch a contract here", true, async () => {
+      if (open) return false; open = true; State.busy++; // no redraw while the form is open
+      const form = launchForm(), go = el("button", "primary", "Launch"); go.dataset.launch = "1";
+      form.box.style.marginTop = "12px"; form.box.append(go, el("div", "small-note", "This uses up the NFT. If the contract cannot launch, nothing happens and you keep it.")); c.insertBefore(form.box, status);
+      go.addEventListener("click", async () => {
+        go.disabled = true;
+        try {
+          const pick = await form.read(); if (!pick) { go.disabled = false; return; }
+          setStatus(status, "info", "Checking that your contract can launch...");
+          let at; try { at = await writeShop().launch.staticCall(x.id, pick.code, { value: pick.value }); } catch (e) { throw new Error("This contract would fail to launch, so nothing was sent: " + errorText(e)); }
+          if (!same(at, x.address)) throw new Error("This would not land at your address.");
+          await sendTx(status, "Launch", writeShop().launch(x.id, pick.code, { value: pick.value }));
+          State.busy--; State.filter = "launched"; await refresh();
+        } catch (e) { setStatus(status, "error", errorText(e)); go.disabled = false; }
+      });
+      return false;
+    });
+    add(x.price > 0n ? "Change price" : "Sell", false, async () => {
+      const v = prompt(`Price in ${CURRENCY}?`); if (!v) return false;
+      const p = parseAmount(v, 18); if (p <= 0n) throw new Error(`Enter a price in ${CURRENCY}.`);
+      await sendTx(status, "Set price", writeShop().setPrice(x.id, p));
+    });
+    if (x.price > 0n) add("Take off sale", false, () => sendTx(status, "Take off sale", writeShop().setPrice(x.id, 0)));
+  }
+  if (bar.children.length) c.append(bar, status);
+}
+
+/* ---------- miners ---------- */
+
+function sellState() {
+  const n = State.finds.filter((f) => f.box.checked).length, b = $("addBtn");
+  b.classList.toggle("hidden", !State.finds.length); b.disabled = !State.onNetwork || !n;
+  b.textContent = !State.onNetwork ? "Connect wallet to sell" : `Add ${n} address${n === 1 ? "" : "es"} to the shop`;
+}
+
+async function readFinds() {
+  const status = $("sellStatus"), box = $("findsList"); clearStatus(status); box.textContent = ""; State.finds = [];
+  try {
+    const file = $("findsFile").files[0]; if (!file) return sellState();
+    const seen = new Set(State.items.map((x) => x.address.toLowerCase())), text = await file.text(); let other = 0, broken = 0;
+    for (const line of text.split("\n").filter((l) => l.trim())) {
+      let f; try { f = JSON.parse(line); } catch { broken++; continue; }
+      if (!ethers.isAddress(f.address) || !ethers.isHexString(f.challenge, 32) || !/^0x[0-9a-f]{1,24}$/i.test(f.nonce) || !ethers.isAddress(f.miner)) { broken++; continue; }
+      if (!same(f.shop, CONFIG.shop) || (App.user && !same(f.miner, App.user))) { other++; continue; }
+      if (seen.has(f.address.toLowerCase())) continue;
+      seen.add(f.address.toLowerCase()); State.finds.push({ ...f, rare: rarity(f.address.slice(2).toLowerCase()) });
+    }
+    State.finds.sort((a, b) => b.rare.bits - a.rare.bits);
+    const total = State.finds.length; State.finds = State.finds.slice(0, 200);
+    for (const [i, f] of State.finds.entries()) {
+      const r = el("div", "order"), head = el("div", "check"); f.box = el("input"); f.box.type = "checkbox"; f.box.checked = false; f.box.addEventListener("change", sellState);
+      f.price = el("input"); f.price.type = "text"; f.price.inputMode = "decimal"; f.price.placeholder = `Price in ${CURRENCY} (empty = not for sale yet)`; f.price.dataset.price = i;
+      f.price.addEventListener("input", () => { f.box.checked = true; sellState(); });
+      const l = el("label"); l.append(f.box, " " + f.rare.text); l.style.margin = "0"; head.append(l); const a = el("div", "pattern"); a.append(addressNode(f.address, f.rare)); r.append(head, a, f.price); box.append(r);
+    }
+    const notes = [];
+    if (!total) notes.push("No new addresses to add in this file.");
+    if (total > 200) notes.push(`Showing the 200 rarest of ${total}.`);
+    if (other) notes.push(`${other} were mined by another wallet or for another chain's shop.`);
+    if (broken) notes.push(`${broken} lines could not be read.`);
+    if (notes.length) setStatus(status, "info", notes.join(" "));
+  } catch (e) { setStatus(status, "error", errorText(e)); }
+  sellState();
+}
+
+async function addFinds() {
+  const status = $("sellStatus"), b = $("addBtn"); clearStatus(status); b.disabled = true;
+  try {
+    const chosen = State.finds.filter((f) => f.box.checked), groups = new Map(), hash = await readLauncher.LOADER_HASH();
+    for (const f of chosen) {
+      const text = f.price.value.trim(); f.wei = parseAmount(text, 18);
+      if (text && (f.wei < 0n || (f.wei === 0n && Number(text) !== 0))) throw new Error(`"${text}" is not a price.`);
+      const salt = ethers.concat([App.user, ethers.toBeHex(BigInt(f.nonce), 12)]);
+      if (!same(await readLauncher.addressOf(CONFIG.shop, f.challenge, salt, hash), f.address)) throw new Error(`${short(f.address)} was not mined by this wallet for this shop.`);
+      if (!groups.has(f.challenge)) groups.set(f.challenge, []); groups.get(f.challenge).push(f);
+    }
+    let approval = "0x";
+    if (!(await readLauncher.approvedMarket(App.user, CONFIG.shop))) {
+      setStatus(status, "info", "Sign to let this shop hand your addresses to buyers...");
+      approval = await App.signer.signTypedData({ name: "B0x Address Launcher", version: "1", verifyingContract: CONFIG.addressLauncher }, { Market: [{ name: "market", type: "address" }] }, { market: CONFIG.shop });
+    }
+    for (const [challenge, all] of groups) for (let i = 0; i < all.length; i += MAX_ADD) {
+      const part = all.slice(i, i + MAX_ADD), args = [challenge, part.map((f) => BigInt(f.nonce)), part.map((f) => f.wei), approval];
+      await writeShop().add.staticCall(...args); await sendTx(status, "Add to the shop", writeShop().add(...args));
+    }
+    State.filter = "mine"; await refresh(); await readFinds(); setStatus(status, "success", "Added. They are in the list above.");
+  } catch (e) { setStatus(status, "error", errorText(e)); }
+  sellState();
+}
+
+/* ---------- start ---------- */
+
+App.onConnect = async () => { State.onNetwork = true; if (ready) { await refresh(); await readFinds(); } };
+$("search").addEventListener("input", draw); $("sort").addEventListener("change", draw);
+$("moreBtn").addEventListener("click", () => { State.shown += PAGE; draw(); });
+$("findsFile").addEventListener("change", readFinds); $("addBtn").addEventListener("click", addFinds);
+chainPicker($("chain"), [...CHAINS.keys()], true);
+for (const x of document.querySelectorAll(".chainName")) x.textContent = CHAIN_NAME;
+$("minerCommand").textContent = `script/mine.py --rpc-url ${HOME.rpc} --mining ${HOME.mining} --shop ${CONFIG.shop || "0x..."} --signer "--keystore FILE --password-file FILE"`;
+if (Number(CONFIG.chainId) !== 1) setStatus($("siteNote"), "info", `This is ${NETWORK_NAME}. Nothing here has real value.`);
+if (!ready) { setStatus($("siteNote"), "warn", "The address shop is not live on this site yet."); $("list").textContent = ""; }
+else { refresh(); setInterval(() => { if (!document.hidden && !State.busy) refresh(); }, 30000); }
+</script>
+</body>
+</html>

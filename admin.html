@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>B0x Admin</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="admin.css">
+<script src="vendor/ethers.umd.min.js"></script>
+<script src="config.js"></script>
+<script src="abis.js"></script>
+<script src="app.js"></script>
+<script src="admin.js" defer></script>
+</head>
+<body>
+<div class="wrap wide">
+  <div class="tabs">
+    <a href="stake.html" class="tab">Stake</a>
+    <a href="swap.html" class="tab">Swap</a>
+    <a href="orderWork.html" class="tab">Orders</a>
+    <a href="shop.html" class="tab">Shop</a>
+    <a href="links.html" class="tab">Contracts</a>
+    <a href="admin.html" class="tab active">Admin</a>
+  </div>
+  <h1>Contracts, settings and admin</h1>
+  <div class="subtitle">Everything both vaults, mining, the lens and the router store, read live. Every function can be called
+    from here; the ones that need a role say which. Reading needs no wallet.</div>
+
+  <div class="panel" id="chainPanel">
+    <h2>Connection</h2>
+    <div class="row"><span class="label">Reading from</span><span class="value" id="readSource">-</span></div>
+    <div class="row"><span class="label">Chain time</span><span class="value" id="chainTime">-</span></div>
+    <div id="walletDisconnected"><button class="primary" id="connectBtn">Connect wallet to send transactions</button></div>
+    <div id="walletConnected" class="hidden">
+      <div class="row"><span class="label">Address</span><span class="value" id="walletAddress">-</span></div>
+      <div class="row"><span class="label">Network</span><span class="value" id="networkStatus">-</span></div>
+      <div class="row"><span class="label">Your roles</span><span class="value" id="myRoles">-</span></div>
+    </div>
+  </div>
+
+  <div class="panel hidden" id="devPanel">
+    <h2>Local test chain tools</h2>
+    <div class="small-note">Only on the local test chain. Moves the chain's clock and hands out test tokens. Nothing here exists on mainnet.</div>
+    <div class="btnrow">
+      <button class="secondary small" data-warp="3600">+1 hour</button>
+      <button class="secondary small" data-warp="86400">+1 day</button>
+      <button class="secondary small" data-warp="604800">+7 days</button>
+      <button class="secondary small" data-warp="2592000">+30 days</button>
+      <button class="secondary small" id="warpToRewards">To rewards start</button>
+      <button class="secondary small" id="warpToNextDay">To next UTC midnight</button>
+    </div>
+    <div class="btnrow">
+      <button class="secondary small" id="faucetBtn">Give my wallet test ETH, B0x, 0xBTC, USDC and WETH</button>
+    </div>
+    <div class="inputs" style="margin-top:12px">
+      <div class="field"><label>Any token (address), for example a listed reward token</label><input type="text" id="devToken" placeholder="0x..."></div>
+      <div class="field"><label>Amount, in whole tokens</label><input type="text" id="devAmount" value="1000"></div>
+    </div>
+    <div class="btnrow">
+      <button class="secondary small" id="devGiveMe">Give my wallet this token</button>
+      <button class="secondary small" id="devGiveVault">Give the vault this token (to stream): the vault of the tab shown, else B0x/0xBTC</button>
+    </div>
+    <div class="status" id="devStatus"></div>
+  </div>
+
+  <div class="status" id="pageStatus"></div>
+  <div class="contract-tabs" id="contractTabs"></div>
+  <div id="contractView"></div>
+</div>
+</body>
+</html>

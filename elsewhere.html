@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>B0x: your address on another chain</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/ethers.umd.min.js"></script>
+<script src="config.js"></script>
+<script src="chainlist.js"></script>
+<script src="shops.js"></script>
+<script src="chains.js"></script>
+<script src="app.js"></script>
+<script src="orderTemplate.js"></script>
+<script src="solcVersions.js"></script>
+<script src="addresses.js"></script>
+<script src="anychain.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <div class="tabs">
+    <a href="stake.html" class="tab">Stake</a>
+    <a href="swap.html" class="tab">Swap</a>
+    <a href="orderWork.html" class="tab active">Orders</a>
+    <a href="shop.html" class="tab">Shop</a>
+    <a href="links.html" class="tab">Contracts</a>
+    <a href="admin.html" class="tab">Admin</a>
+  </div>
+  <h1>Your address on another chain</h1>
+  <div class="subtitle">An ordered address is yours on every EVM chain. You only pay that chain's gas.</div>
+  <div class="status" id="siteNote" style="margin:0 0 16px"></div>
+
+  <div class="panel">
+    <h2>Order</h2>
+    <div class="split">
+      <div><label for="from">Ordered on</label><select id="from"></select></div>
+      <div><label for="order">Order number</label><input type="text" id="order" inputmode="numeric" autocomplete="off"></div>
+    </div>
+    <div id="orderInfo" class="small-note">Enter your order number.</div>
+  </div>
+
+  <div class="panel">
+    <h2>Use it on</h2>
+    <label for="chain">Chain</label><select id="chain"></select>
+    <div id="walletDisconnected"><button class="primary" id="connectBtn">Connect Wallet</button></div>
+    <div id="walletConnected" class="hidden">
+      <div class="row"><span class="label">Address</span><span class="value" id="walletAddress">-</span></div>
+      <div class="row"><span class="label">Network</span><span class="value" id="networkStatus">-</span></div>
+    </div>
+  </div>
+
+  <div class="panel hidden" id="steps">
+    <h2>Launch</h2>
+    <div id="stepBox"></div>
+    <div class="status" id="status"></div>
+  </div>
+</div>
+<script>
+"use strict";
+const ORDERS_ABI = [`function getOrder(uint256) view returns (${ORDER_TUPLE})`, `function getFill(uint256) view returns (${FILL_TUPLE})`];
+const launcher = new ethers.Contract(CONFIG.addressLauncher, LAUNCHER_ABI, reader), NAME = CHAIN_NAME;
+const State = { order: null, onNetwork: false }, query = new URLSearchParams(location.search);
+
+async function loadOrder() {
+  const box = $("orderInfo"), from = $("from").value, id = $("order").value.trim(); State.order = null; box.textContent = "";
+  const u = new URL(location.href); u.searchParams.set("from", from); u.searchParams.set("order", id); history.replaceState(null, "", u);
+  if (!/^\d+$/.test(id)) { box.textContent = "Enter your order number."; return draw(); }
+  box.textContent = "Loading...";
+  try {
+    const there = new ethers.JsonRpcProvider(CHAINS.get(Number(from))[1], Number(from), { staticNetwork: true }), orders = new ethers.Contract(ordersOn(from), ORDERS_ABI, there);
+    const [o, f, any] = await Promise.all([orders.getOrder(id), orders.getFill(id), new ethers.Contract(CONFIG.addressLauncher, LAUNCHER_ABI, there).LOADER_HASH()]);
+    if (BigInt(f.mined) === 0n) { box.textContent = o.payment > 0n ? "No miner has found this address yet." : "This order was cancelled."; return draw(); }
+    State.order = { customer: o.customer, hash: o.initCodeHash, any: same(o.initCodeHash, any), mined: f.mined, challenge: f.challenge, salt: f.salt, signature: f.signature };
+    box.textContent = ""; const row = (k, v) => { const r = el("div", "row"), x = el("span", "value addr"); x.append(v); r.append(el("span", "label", k), x); box.append(r); };
+    row("Address", f.mined); row("Customer", o.customer); row("Contract", State.order.any ? "Any, chosen at launch" : "The exact code you ordered");
+  } catch (e) { box.textContent = "Could not load that order: " + errorText(e); }
+  draw();
+}
+
+/** Shows the next thing to do, after looking at what is already there */
+async function draw() {
+  const o = State.order, box = $("stepBox"); $("steps").classList.toggle("hidden", !o); box.textContent = "";
+  if (!o) return;
+  const say = (cls, ...text) => { const d = el("div", "status show " + cls); d.style.margin = "0 0 10px"; d.append(...text); box.append(d); };
+  const step = (text, fn) => { const b = el("button", "primary", text); b.addEventListener("click", async () => { b.disabled = true; try { if (await fn() === false) b.disabled = false; else await draw(); } catch (e) { setStatus($("status"), "error", errorText(e)); b.disabled = false; } }); box.append(b); };
+  try {
+    const code = await reader.getCode(o.mined);
+    if (code !== "0x") { say("success", `Your contract is live on ${NAME}: `, link("/address/" + o.mined, o.mined)); return; }
+    if (!App.user || !State.onNetwork) return say("info", `Connect your wallet to launch on ${NAME}.`);
+    if (!same(App.user, o.customer)) return say("warn", `Only ${o.customer}, the wallet that placed the order, can launch here. If that is a smart wallet, it has to exist at the same address on ${NAME}.`);
+    const part = await missingPart(false);
+    if (part) { say("info", part.why); return step(part.label, () => part.run($("status"))); }
+    const miner = ethers.getAddress(o.salt.slice(0, 42)), nonce = BigInt("0x" + o.salt.slice(42));
+    if (!(await launcher.released(o.mined))) {
+      say("info", `First show ${NAME} the miner's signature, which proves you paid for this address.`);
+      return step("Prove it is yours", async () => {
+        const write = launcher.connect(App.signer), args = [miner, o.customer, o.challenge, nonce, o.hash, o.signature];
+        await write.releaseBySig.staticCall(...args); await sendTx($("status"), "Proof", write.releaseBySig(...args));
+      });
+    }
+    if (o.any) {
+      const form = launchForm(); box.append(form.box);
+      step(`Launch on ${NAME}`, async () => { const pick = await form.read(); if (!pick) return false; await launchAt($("status"), o, pick, true); });
+    } else {
+      const code = savedCode(o.hash);
+      step(code ? `Launch on ${NAME}` : "Launch with my order file", async () => {
+        const pick = code || await pickOrderFile(); if (!pick) return false;
+        if (!same(ethers.keccak256(pick.code), o.hash)) throw new Error("That is not the code this order was placed for.");
+        await launchAt($("status"), o, pick, false);
+      });
+    }
+  } catch (e) { setStatus($("status"), "error", errorText(e)); }
+}
+
+App.onConnect = async () => { State.onNetwork = true; await draw(); };
+for (const id of [...CHAINS.keys()].filter(ordersOn)) { const x = el("option", "", CHAINS.get(id)[0]); x.value = id; x.selected = String(id) === query.get("from"); $("from").append(x); }
+chainPicker($("chain"), [...CHAINS.keys()], true);
+$("order").value = query.get("order") || "";
+$("from").addEventListener("change", loadOrder); $("order").addEventListener("change", loadOrder);
+if (HOME.orders) loadOrder(); else setStatus($("siteNote"), "warn", "Address orders are not live on this site yet.");
+</script>
+</body>
+</html>
