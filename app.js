@@ -160,6 +160,7 @@ function slippageBps(input) {
 // Wallets wrap their real reason in errors ethers cannot read ("could not coalesce error"): dig it out
 const errorText = (e) => {
   const top = e?.reason || e?.shortMessage || e?.message || String(e);
+  if (/missing revert data/i.test(top)) return "The wallet could not work out the gas (missing revert data). Most often the wallet has no coin for gas on this chain, or is on another chain.";
   if (!/coalesce|internal json-rpc|unknown error/i.test(top)) return top;
   const inner = [e?.info?.error, e?.error, e?.data].flatMap((x) => (x ? [x?.data?.message, x?.data?.cause?.message, x?.message] : [])).find((m) => typeof m === "string" && m && !/coalesce|internal json-rpc/i.test(m));
   return inner ? "Your wallet said: " + inner : top + " (your wallet gave no reason: check it is on the right network and has enough ETH for the payment and gas)";
@@ -260,6 +261,28 @@ async function ensureAllowance(statusEl, token, spender, amount, symbol) {
   await sendTx(statusEl, "Approve " + symbol, erc20(token).approve(spender, ethers.MaxUint256));
 }
 
+/** Asks the wallet to move to chain `id`. If it does not know the chain, adds it from `info` ([name, RPC, currency, explorer]) and moves. */
+async function walletTo(id, info) {
+  try { return await walletMove(id, info); } catch (e) { try { sessionStorage.removeItem("b0x.reconnect"); } catch {} throw e; }
+}
+async function walletMove(id, info) {
+  const chainId = "0x" + Number(id).toString(16), ask = (method, params) => window.ethereum.request({ method, params: [params] });
+  try { sessionStorage.setItem("b0x.reconnect", "1"); } catch {} // the wallet's move reloads the page: connect again after
+  try { return await ask("wallet_switchEthereumChain", { chainId }); }
+  catch (e) {
+    // Wallets say "unknown chain" in different ways: MetaMask 4902 (sometimes wrapped in -32603), Rabby and others in words
+    const code = e.code ?? e.data?.originalError?.code, said = String(e.message || "");
+    if (code === 4001 || /reject|denied|cancel/i.test(said) || !info?.[1]) throw e;
+    if (code !== 4902 && code !== -32603 && !/unrecognized|not (been )?added|unknown chain|not supported|no chain|add (it|the chain)/i.test(said)) throw e;
+  }
+  const [name, rpc, currency = "ETH", explorer] = info;
+  await ask("wallet_addEthereumChain", { chainId, chainName: name, rpcUrls: [rpc], nativeCurrency: { name: currency, symbol: currency, decimals: 18 }, ...(explorer ? { blockExplorerUrls: [explorer] } : {}) });
+  try { await ask("wallet_switchEthereumChain", { chainId }); } catch {} // most wallets move when adding; some need asking again
+}
+
+/** Moves the wallet to this page's chain: the picked one on pages with a chain picker, otherwise the site's own */
+const moveWallet = () => (typeof switchChain === "function" ? switchChain() : walletTo(CONFIG.chainId, [NETWORK_NAME.replace(/ \(.*\)$/, ""), CONFIG.rpc, "ETH", EXPLORER]));
+
 async function connectWallet() {
   if (!window.ethereum) {
     alert("No web3 wallet found. Install MetaMask or another wallet extension.");
@@ -267,9 +290,9 @@ async function connectWallet() {
   }
   App.provider = new ethers.BrowserProvider(window.ethereum);
   await App.provider.send("eth_requestAccounts", []);
-  // Pages with a chain picker move the wallet to the picked chain. The wallet reports that, which reloads the page.
-  if (typeof switchChain === "function" && (await App.provider.getNetwork()).chainId !== BigInt(CONFIG.chainId)) {
-    try { await switchChain(); App.provider = new ethers.BrowserProvider(window.ethereum); } catch {}
+  // Every page moves the wallet to its chain on connecting, adding the chain if needed. The wallet reports that, which reloads the page.
+  if ((await App.provider.getNetwork()).chainId !== BigInt(CONFIG.chainId)) {
+    try { await moveWallet(); App.provider = new ethers.BrowserProvider(window.ethereum); } catch {}
   }
   App.signer = await App.provider.getSigner();
   App.user = await App.signer.getAddress();
@@ -282,6 +305,10 @@ async function connectWallet() {
   const want = NETWORK_NAME;
   $("networkStatus").textContent = right ? want.replace(/^the l/, "L") : "Wrong network, switch to " + want;
   $("networkStatus").style.color = right ? "" : "var(--red)";
+  if (!right) { // one click to move the wallet, adding the chain if it does not know it
+    const b = document.createElement("button"); b.className = "secondary small"; b.textContent = "Switch wallet"; b.style.marginLeft = "8px";
+    b.addEventListener("click", () => moveWallet().catch((e) => alert(errorText(e)))); $("networkStatus").append(b);
+  }
   if (right) await App.onConnect();
 }
 

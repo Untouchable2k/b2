@@ -23,7 +23,12 @@ const CHAIN_NAME = CHAINS.get(Number(CONFIG.chainId))?.[0] || "this chain", CURR
 
 /** Turns a <select> into a chain picker, with a search box when the list is long. Opens the page again for another chain. */
 function chainPicker(select, ids, canAdd) {
-  const go = (id) => { const u = new URL(location.href); u.searchParams.set("chain", id); location.href = u; };
+  // Moves the page, and a connected wallet with it. The address changes first, so the wallet's own reload lands on the new chain.
+  const go = async (id) => {
+    const u = new URL(location.href); u.searchParams.set("chain", id); history.replaceState(null, "", u);
+    try { if (App.user && window.ethereum) await switchChain(id); } catch {} // turned down: the page still moves, and says the wallet is elsewhere
+    location.reload();
+  };
   const fill = (want) => {
     select.textContent = "";
     const rows = ids.filter((id) => id === Number(CONFIG.chainId) || (CHAINS.get(id)[0] + " " + id).toLowerCase().includes(want));
@@ -52,16 +57,8 @@ async function addChain() {
   return id;
 }
 
-/** Asks the wallet to move to this page's chain, adding it first if the wallet does not know it */
-async function switchChain() {
-  const chainId = "0x" + Number(CONFIG.chainId).toString(16), c = CHAINS.get(Number(CONFIG.chainId));
-  try { sessionStorage.setItem("b0x.reconnect", "1"); } catch {}
-  try { await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId }] }); }
-  catch (e) {
-    if ((e.code ?? e.data?.originalError?.code) !== 4902 || !c) throw e;
-    await window.ethereum.request({ method: "wallet_addEthereumChain", params: [{ chainId, chainName: c[0], rpcUrls: [c[1]], nativeCurrency: { name: c[2], symbol: c[2], decimals: 18 }, blockExplorerUrls: c[3] ? [c[3]] : [] }] });
-  }
-}
+/** Asks the wallet to move to a chain (this page's, unless named), adding it from our chain list if the wallet does not know it */
+const switchChain = (id = CONFIG.chainId) => walletTo(id, CHAINS.get(Number(id)));
 
 /** Before sending anything: the wallet must be on this page's chain, or the transaction would go to another chain */
 async function walletOnChain() {
@@ -71,6 +68,13 @@ async function walletOnChain() {
   App.provider = new ethers.BrowserProvider(window.ethereum); App.signer = await App.provider.getSigner();
   const now = await on();
   if (now !== Number(CONFIG.chainId)) throw new Error(`Your wallet is on ${CHAINS.get(now)?.[0] || "chain " + now}. Switch it to ${CHAIN_NAME} and try again.`);
+}
+
+/** Stops early, with a plain reason, when the wallet cannot pay for `gas` (plus `extra`): wallets report that as "missing revert data" */
+async function enoughForGas(gas, extra = 0n) {
+  const [have, fee] = await Promise.all([reader.getBalance(App.user), reader.getFeeData()]);
+  const need = (gas * 13n) / 10n * (fee.maxFeePerGas || fee.gasPrice || 0n) + extra;
+  if (have < need) throw new Error(`Your wallet has ${ethers.formatEther(have)} ${CURRENCY} on ${CHAIN_NAME}. This needs about ${Number(ethers.formatEther(need)).toPrecision(2)} ${CURRENCY}${extra ? "" : " for gas"}. Add some ${CURRENCY} on ${CHAIN_NAME} and try again.`);
 }
 
 /* ---------- putting our contracts on a chain that does not have them yet ---------- */
@@ -91,6 +95,7 @@ async function missingPart(withShop) {
       if (!(await has(address))) {
         if (!same(await reader.call(tx), address)) throw new Error(`It would not get its official address on ${CHAIN_NAME}.`);
         await walletOnChain();
+        await enoughForGas(await reader.estimateGas({ ...tx, from: App.user }));
         await sendTx(status, "Launch " + what, App.signer.sendTransaction(tx));
       }
     },
@@ -101,6 +106,7 @@ async function missingPart(withShop) {
       label: "Install the public deployer",
       run: async (status) => {
         await walletOnChain();
+        await enoughForGas(21000n, DEPLOYER_COST);
         const sender = await reader.getBalance(DEPLOYER_SENDER), submit = () => reader.send("eth_sendRawTransaction", [DEPLOYER_TX]);
         if (sender < DEPLOYER_COST) {
           try { await submit(); } // not paid for yet, so the chain refuses either way. What matters is why.
