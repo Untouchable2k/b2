@@ -126,7 +126,7 @@ const LAUNCH_KINDS = {
 };
 
 // Tested on Sepolia 2026-12-17: contracts launched by the loader cannot be verified directly, but show as a Similar Match
-const COPY_HELP = "To show its source code on Etherscan, also launch a normal copy of the same contract from your wallet and verify that copy. Etherscan then recognises this one by itself, as a Similar Match. Verifying this one directly does not work.";
+const COPY_HELP = "After it launches, this page helps publish its source code: keep your Standard-JSON input file (your compiler or tool writes it when it builds). Sourcify checks this contract directly. Etherscan needs one normal copy of it verified, which the page can launch for you.";
 
 /** A form for choosing a contract. `read()` gives { code, label, value } after checking it, or throws what is wrong. */
 function launchForm() {
@@ -236,4 +236,5 @@ async function launchAt(status, { challenge, salt, mined }, { code, label, value
   if (!same(at, mined)) throw new Error("This would not land at the ordered address.");
   await sendTx(status, "Launch", method(challenge, salt, code, { value }));
   if (any) try { localStorage.setItem(anyKey(mined), JSON.stringify({ code, label })); } catch {}
+  rememberLaunch(mined, code, label, any);
 }

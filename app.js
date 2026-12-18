@@ -157,7 +157,13 @@ function slippageBps(input) {
   if (!Number.isFinite(pct) || pct < 0 || pct >= 50) return 100n;
   return BigInt(Math.round(pct * 100));
 }
-const errorText = (e) => e?.shortMessage || e?.reason || e?.message || String(e);
+// Wallets wrap their real reason in errors ethers cannot read ("could not coalesce error"): dig it out
+const errorText = (e) => {
+  const top = e?.reason || e?.shortMessage || e?.message || String(e);
+  if (!/coalesce|internal json-rpc|unknown error/i.test(top)) return top;
+  const inner = [e?.info?.error, e?.error, e?.data].flatMap((x) => (x ? [x?.data?.message, x?.data?.cause?.message, x?.message] : [])).find((m) => typeof m === "string" && m && !/coalesce|internal json-rpc/i.test(m));
+  return inner ? "Your wallet said: " + inner : top + " (your wallet gave no reason: check it is on the right network and has enough ETH for the payment and gas)";
+};
 
 function contract(address, abi) { return new ethers.Contract(address, abi, App.signer || App.provider); }
 

@@ -14,6 +14,7 @@
 <script src="orderTemplate.js"></script>
 <script src="solcVersions.js"></script>
 <script src="addresses.js"></script>
+<script src="verify.js"></script>
 </head>
 <body>
 <div class="wrap">
@@ -87,7 +88,7 @@
       <div class="status" id="codeInfo" style="margin:0 0 10px"></div>
       <div class="status warn show">Your contract is created by a helper contract, not your wallet. If it gives its supply or ownership to <b>msg.sender</b>, they are lost for good. Pass your wallet as a constructor argument instead.</div>
     </div>
-    <div class="small-note" id="verifyNote">After launching, verify your contract on Etherscan so people can read its code. For a simple token, this page gives you everything to upload.</div>
+    <div class="small-note" id="verifyNote">After launching, this page publishes your contract's source code for you, so people can read it: one click on Sourcify, and on Etherscan with your free API key.</div>
     <div id="kindAny" class="hidden">
       <div class="status info show" style="margin:0 0 10px">You order just the address. When it is found you choose what goes there: a proxy to a contract you deployed, your own full contract with its constructor, or a simple token. Creation code can be at most 24,576 bytes, or any size behind a proxy.</div>
     </div>
@@ -225,7 +226,9 @@ async function placeOrder() {
     const kept = c.code && saveCode(hash, c.code, c.label);
     if (c.code) download(hash, c.code, c.label);
     const days32 = BigInt(days * DAY);
-    await writeOrders().order.staticCall(hash, p.mask, p.pattern, days32, { value });
+    // Test through the site's own connection, so a wallet's unreadable error can't hide the reason
+    setStatus(status, "info", "Checking the order...");
+    await reader.call({ from: App.user, to: CONFIG.orders, value, data: writeOrders().interface.encodeFunctionData("order", [hash, p.mask, p.pattern, days32]) });
     await sendTx(status, "Order", writeOrders().order(hash, p.mask, p.pattern, days32, { value }));
     if (!c.code) setStatus(status, "success", "Order placed. When a miner finds your address, come back here to choose what to launch. Only this wallet can.");
     else setStatus(status, "success", "Order placed. Your contract's code was downloaded as a file" + (kept ? " and is saved in this browser" : "") + ". Keep the file: you need it to launch.");
@@ -317,35 +320,10 @@ function card(o) {
   return c;
 }
 
-/** How to verify a launched contract on the block explorer. For a simple token, with the exact things to upload. */
+/** Publishing a launched order's source code: the code this browser kept for the order counts as what was launched */
 function verifyHelp(o, code) {
-  const d = el("details"); d.append(el("summary", "", "Verify it on Etherscan"));
-  if (same(o.hash, Any.hash)) { d.append(el("div", "small-note", COPY_HELP + " A simple token or a proxy from this page is usually recognised already.")); return d; }
-  const simple = code && code.code.toLowerCase().startsWith(SIMPLE_TOKEN_CODE.toLowerCase());
-  const steps = el("ol", "small-note"); steps.style.paddingLeft = "18px";
-  const step = (...parts) => { const li = el("li"); li.style.marginBottom = "8px"; li.append(...parts); steps.append(li); return li; };
-  const open = el("a", "", "Etherscan's verify page"); open.href = (EXPLORER || "https://etherscan.io") + "/verifyContract?a=" + o.fill.mined; open.target = "_blank"; open.rel = "noopener"; open.style.color = "inherit";
-  const found = simple ? null : code && inspectCode(code.code), status = el("div", "status");
-  const args = simple ? code.code.slice(SIMPLE_TOKEN_CODE.length) : found ? found.args : "";
-  const copy = el("button", "secondary small", "Copy constructor arguments");
-  copy.addEventListener("click", async () => { try { await navigator.clipboard.writeText(args); setStatus(status, "success", "Copied."); } catch { setStatus(status, "info", args); } });
-  d.dataset.args = args;
-  if (simple) {
-    const save = el("button", "secondary small", "Download source file");
-    save.addEventListener("click", () => { const a = el("a"); a.href = URL.createObjectURL(new Blob([SIMPLE_TOKEN_SOURCE], { type: "application/json" })); a.download = "SimpleToken-etherscan.json"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); });
-    step("Open ", open, ".");
-    step("Compiler type: Solidity (Standard-Json-Input). Version: v0.8.28+commit.7893614a. License: MIT.");
-    step("Upload this file: ", save);
-    step("If it asks for constructor arguments, paste the encoded ones, not the plain words: ", copy, status);
-  } else {
-    step("Open ", open, ".");
-    step(found ? `Compiler version: ${found.full}, read from your code.` : "Use the compiler version you built it with.");
-    step("Upload your own source code, with the same optimizer and EVM settings you built it with. Those cannot be read from the code.");
-    if (args) step("If it asks for constructor arguments, paste the encoded ones, not the plain words: ", copy, status);
-    else step(found ? "It has no constructor arguments." : "If it asks for constructor arguments, use the ones you ordered with.");
-  }
-  step("To add a logo and links later, use Verify Address Ownership on Etherscan. Sign with the wallet you launched from.");
-  d.append(steps); return d;
+  if (code && !launchRecord(o.fill.mined)) rememberLaunch(o.fill.mined, code.code, code.label, same(o.hash, Any.hash));
+  return verifyBox(o.fill.mined);
 }
 
 function foundNode(o) {
@@ -476,7 +454,7 @@ $("kind").addEventListener("change", () => {
   const k = $("kind").value;
   for (const [id, key] of [["kindToken", "token"], ["kindCode", "code"], ["kindAny", "any"]]) $(id).classList.toggle("hidden", k !== key);
   $("finalNote").classList.toggle("hidden", k === "any");
-  $("verifyNote").textContent = "After launching, verify your contract on Etherscan so people can read its code. " + (k === "token" ? "For a simple token, this page gives you everything to upload." : "Keep your source code and exact compiler settings: you will need them." + (k === "code" ? " It works like any normal contract." : ""));
+  $("verifyNote").textContent = "After launching, this page publishes your contract's source code so people can read it. " + (k === "token" ? "For a simple token it has everything it needs." : (k === "any" ? "A simple token or proxy needs nothing more. For your own code, k" : "K") + "eep your Standard-JSON input file (your compiler or tool writes it when it builds): the page asks for it.");
 });
 $("codeHex").addEventListener("input", showPastedCode);
 $("orderBtn").addEventListener("click", placeOrder);

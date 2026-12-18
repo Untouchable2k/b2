@@ -14,6 +14,7 @@
 <script src="orderTemplate.js"></script>
 <script src="solcVersions.js"></script>
 <script src="addresses.js"></script>
+<script src="verify.js"></script>
 <script src="anychain.js"></script>
 </head>
 <body>
@@ -177,7 +178,7 @@ function card(x) {
   const row = (label, value) => { const r = el("div", "row"), v = el("span", "value"); v.append(value); r.append(el("span", "label", label), v); c.append(r); };
   if (x.rare.bits >= 12) row("Work to find", aboutSpan(secondsFor(x.rare.bits)) + " for " + GPU_NAME);
   if (!x.launched) row("Owner", link("/address/" + x.owner, mine ? "You" : same(x.owner, x.miner) ? short(x.owner) + " (found it)" : short(x.owner)));
-  if (x.launched && EXPLORER) { const d = el("details"); d.append(el("summary", "", "Source code on the explorer"), el("div", "small-note", COPY_HELP + " A simple token or a proxy from this page is usually recognised already.")); c.append(d); }
+  if (x.launched) c.append(verifyBox(x.address));
   if (State.onNetwork && !x.launched) actions(c, x, mine);
   return c;
 }
@@ -211,6 +212,7 @@ function actions(c, x, mine) {
           let at; try { at = await writeShop().launch.staticCall(x.id, pick.code, { value: pick.value }); } catch (e) { throw new Error("This contract would fail to launch, so nothing was sent: " + errorText(e)); }
           if (!same(at, x.address)) throw new Error("This would not land at your address.");
           await sendTx(status, "Launch", writeShop().launch(x.id, pick.code, { value: pick.value }));
+          rememberLaunch(x.address, pick.code, pick.label, true);
           State.busy--; State.filter = "launched"; await refresh();
         } catch (e) { setStatus(status, "error", errorText(e)); go.disabled = false; }
       });

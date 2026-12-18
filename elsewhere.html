@@ -14,6 +14,7 @@
 <script src="orderTemplate.js"></script>
 <script src="solcVersions.js"></script>
 <script src="addresses.js"></script>
+<script src="verify.js"></script>
 <script src="anychain.js"></script>
 </head>
 <body>
@@ -85,7 +86,7 @@ async function draw() {
   const step = (text, fn) => { const b = el("button", "primary", text); b.addEventListener("click", async () => { b.disabled = true; try { if (await fn() === false) b.disabled = false; else await draw(); } catch (e) { setStatus($("status"), "error", errorText(e)); b.disabled = false; } }); box.append(b); };
   try {
     const code = await reader.getCode(o.mined);
-    if (code !== "0x") { say("success", `Your contract is live on ${NAME}: `, link("/address/" + o.mined, o.mined)); return; }
+    if (code !== "0x") { say("success", `Your contract is live on ${NAME}: `, link("/address/" + o.mined, o.mined)); const kept = !o.any && savedCode(o.hash); if (kept && !launchRecord(o.mined)) rememberLaunch(o.mined, kept.code, kept.label, false); const v = verifyBox(o.mined); v.open = true; box.append(v); v.dispatchEvent(new Event("toggle")); return; }
     if (!App.user || !State.onNetwork) return say("info", `Connect your wallet to launch on ${NAME}.`);
     if (!same(App.user, o.customer)) return say("warn", `Only ${o.customer}, the wallet that placed the order, can launch here. If that is a smart wallet, it has to exist at the same address on ${NAME}.`);
     const part = await missingPart(false);

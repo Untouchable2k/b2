@@ -63,6 +63,16 @@ async function switchChain() {
   }
 }
 
+/** Before sending anything: the wallet must be on this page's chain, or the transaction would go to another chain */
+async function walletOnChain() {
+  const on = async () => Number((await App.provider.getNetwork()).chainId);
+  if ((await on()) === Number(CONFIG.chainId)) return;
+  try { await switchChain(); } catch {}
+  App.provider = new ethers.BrowserProvider(window.ethereum); App.signer = await App.provider.getSigner();
+  const now = await on();
+  if (now !== Number(CONFIG.chainId)) throw new Error(`Your wallet is on ${CHAINS.get(now)?.[0] || "chain " + now}. Switch it to ${CHAIN_NAME} and try again.`);
+}
+
 /* ---------- putting our contracts on a chain that does not have them yet ---------- */
 
 // The public deployer is everybody's, not ours. On a new chain it comes from one ready-made transaction that works only
@@ -80,6 +90,7 @@ async function missingPart(withShop) {
       const tx = { to: PUBLIC_DEPLOYER, data: salt + code.slice(2) };
       if (!(await has(address))) {
         if (!same(await reader.call(tx), address)) throw new Error(`It would not get its official address on ${CHAIN_NAME}.`);
+        await walletOnChain();
         await sendTx(status, "Launch " + what, App.signer.sendTransaction(tx));
       }
     },
@@ -89,6 +100,7 @@ async function missingPart(withShop) {
       why: `${CHAIN_NAME} does not have the public deployer yet, a small contract that many projects share. Installing it costs 0.01 ${CURRENCY} plus gas, once. Some chains do not allow it. This page checks that before you pay.`,
       label: "Install the public deployer",
       run: async (status) => {
+        await walletOnChain();
         const sender = await reader.getBalance(DEPLOYER_SENDER), submit = () => reader.send("eth_sendRawTransaction", [DEPLOYER_TX]);
         if (sender < DEPLOYER_COST) {
           try { await submit(); } // not paid for yet, so the chain refuses either way. What matters is why.
