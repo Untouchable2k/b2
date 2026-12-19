@@ -104,7 +104,7 @@ async function draw() {
       step(`Launch on ${NAME}`, async () => { const pick = await form.read(); if (!pick) return false; await launchAt($("status"), o, pick, true); });
     } else {
       const code = savedCode(o.hash);
-      step(code ? `Launch on ${NAME}` : "Launch with my order file", async () => {
+      step(code ? `Launch on ${NAME}` : "Launch with my backup file", async () => {
         const pick = code || await pickOrderFile(); if (!pick) return false;
         if (!same(ethers.keccak256(pick.code), o.hash)) throw new Error("That is not the code this order was placed for.");
         await launchAt($("status"), o, pick, false);

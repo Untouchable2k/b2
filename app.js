@@ -250,7 +250,20 @@ async function sendTx(statusEl, label, promise) {
   setStatus(statusEl, "info", label + ": confirm in your wallet...");
   const tx = await promise;
   setStatus(statusEl, "info", label + ": waiting for confirmation...", tx.hash);
-  const receipt = await tx.wait();
+  // Wait through the site's own connection: wallets' free RPCs often refuse the repeated checks ("rate limit exceeded")
+  // even though the transaction went through
+  let receipt;
+  try {
+    const site = typeof reader !== "undefined" ? reader : (App.site ??= new ethers.JsonRpcProvider(CONFIG.rpc, Number(CONFIG.chainId), { staticNetwork: true, cacheTimeout: -1 }));
+    for (let i = 0; !(receipt = await site.getTransactionReceipt(tx.hash)); i++) { // checks each second, for up to an hour
+      if (i > 3600) throw new Error("not seen");
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    // Then until the same connection's latest state includes it (its sender's count has moved past it), so reading
+    // right after sees the change: a connection can answer the receipt before its "latest" state has caught up
+    for (let i = 0; i < 40 && Number(await site.send("eth_getTransactionCount", [tx.from, "latest"])) <= tx.nonce; i++) await new Promise((r) => setTimeout(r, 500));
+  } catch { receipt = await tx.wait().catch((e) => e.receipt); } // the site's connection failed: ask the wallet
+  if (!receipt || receipt.status !== 1) throw new Error(label + " failed on chain. Nothing changed, apart from the gas.");
   setStatus(statusEl, "success", label + ": done.", tx.hash);
   return receipt;
 }

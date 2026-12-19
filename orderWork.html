@@ -135,6 +135,7 @@
 <script>
 "use strict";
 const ORDERS_ABI = [
+  "event Ordered(uint256 indexed id, address indexed customer, bytes32 initCodeHash, uint160 mask, uint160 pattern, uint256 payment, uint32 notice)",
   "function orderCount() view returns (uint256)", "function held() view returns (uint256)", "function maxPayment() view returns (uint256)", "function maxHeld() view returns (uint256)", "function paused() view returns (bool)",
   "function getOrder(uint256) view returns (tuple(address customer, uint96 payment, bytes32 initCodeHash, uint64 refundableAt, uint32 notice, uint160 mask, uint160 pattern))",
   "function check(uint256,address,bytes32,uint96) view returns (address mined, bytes32 salt, bool matches)",
@@ -200,9 +201,19 @@ function showPastedCode() {
   const c = readCode(); if (c.error) setStatus(box, "error", c.error); else showCodeInfo(box, c.code);
 }
 
-function download(hash, code, label) {
-  const a = el("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify({ note: "Keep this file. You need it to launch at your ordered address.", label, codeHash: hash, code }, null, 1)], { type: "application/json" }));
-  a.download = "b0x-order-" + hash.slice(2, 10) + ".json"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+/** The address pattern in short, like 0x0022...c */
+function patternText(mask, pattern) {
+  const m = mask.toString(16).padStart(40, "0"), p = pattern.toString(16).padStart(40, "0");
+  const front = m.match(/^f*/)[0].length, end = m.match(/f*$/)[0].length;
+  return "0x" + p.slice(0, front) + (front + end < 40 ? "..." : "") + (end ? p.slice(40 - end) : "");
+}
+
+/** Saves a backup of an order's code as a file, named after what it is: B0x-order-12_CAFE-token_0x0022...c_Sepolia.json */
+function download(hash, code, label, id, mask, pattern) {
+  const clean = (t) => String(t).replace(/[^A-Za-z0-9.]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  const name = ["B0x-order" + (id != null ? "-" + id : ""), clean(label), patternText(mask, pattern), clean(CHAIN_NAME)].filter(Boolean).join("_") + ".json";
+  const a = el("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify({ note: "Keep this file. You need it to launch at your ordered address.", order: id ?? null, chain: CHAIN_NAME, chainId: Number(CONFIG.chainId), address: patternText(mask, pattern), label, codeHash: hash, code }, null, 1)], { type: "application/json" }));
+  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
 async function placeOrder() {
@@ -224,14 +235,19 @@ async function placeOrder() {
     catch (e) { throw new Error("This contract would fail to launch, so no order was placed: " + errorText(e)); }
     }
     const kept = c.code && saveCode(hash, c.code, c.label);
-    if (c.code) download(hash, c.code, c.label);
+    if (c.code) download(hash, c.code, c.label, null, p.mask, p.pattern); // two copies: this browser, and a file straight away
     const days32 = BigInt(days * DAY);
     // Test through the site's own connection, so a wallet's unreadable error can't hide the reason
     setStatus(status, "info", "Checking the order...");
     await reader.call({ from: App.user, to: CONFIG.orders, value, data: writeOrders().interface.encodeFunctionData("order", [hash, p.mask, p.pattern, days32]) });
-    await sendTx(status, "Order", writeOrders().order(hash, p.mask, p.pattern, days32, { value }));
+    const receipt = await sendTx(status, "Order", writeOrders().order(hash, p.mask, p.pattern, days32, { value }));
+    const placed = receipt.logs.map((l) => { try { return writeOrders().interface.parseLog(l); } catch { return null; } }).find((x) => x?.name === "Ordered");
+    const id = placed ? Number(placed.args[0]) : null;
     if (!c.code) setStatus(status, "success", "Order placed. When a miner finds your address, come back here to choose what to launch. Only this wallet can.");
-    else setStatus(status, "success", "Order placed. Your contract's code was downloaded as a file" + (kept ? " and is saved in this browser" : "") + ". Keep the file: you need it to launch.");
+    else {
+      setStatus(status, "success", `Order ${id ?? ""} placed. Your contract's code was downloaded as a file${kept ? " and is saved in this browser" : ""}. Keep the file: browser storage can be wiped, and you need the code to launch. `.replace("Order  placed", "Order placed"));
+      const b = el("button", "secondary small", "Download another copy"); b.addEventListener("click", () => download(hash, c.code, c.label, id, p.mask, p.pattern)); status.append(b);
+    }
     State.filter = "mine"; await refresh();
   } catch (e) { setStatus(status, "error", errorText(e)); }
   btn.disabled = !State.onNetwork;
@@ -239,9 +255,10 @@ async function placeOrder() {
 
 /* ---------- reading orders ---------- */
 
+let refreshes = 0; // only the newest refresh writes: a slower one started earlier would show the old state
 async function refresh() {
   if (!ready) return;
-  const status = $("listStatus");
+  const status = $("listStatus"), mine = ++refreshes;
   try {
     await loadAny();
     const [count, held, cap, capAll, paused, block] = await Promise.all([readOrders.orderCount(), readOrders.held(), readOrders.maxPayment(), readOrders.maxHeld(), readOrders.paused(), reader.getBlock("latest")]);
@@ -258,6 +275,7 @@ async function refresh() {
           fill: filled ? { miner: ethers.getAddress(f.salt.slice(0, 42)), mined: f.mined, challenge: f.challenge, salt: f.salt, paid: f.payment, signature: f.signature } : null };
       })));
     }
+    if (mine !== refreshes) return;
     const fills = list.filter((o) => o.fill), amount = (wei) => Number(ethers.formatEther(wei)).toLocaleString(undefined, { maximumFractionDigits: 4 });
     State.orders = list.reverse();
     $("statOpen").textContent = String(list.filter((o) => o.payment > 0n).length); $("statHeld").textContent = amount(held);
@@ -266,7 +284,7 @@ async function refresh() {
     if (paused) setStatus($("siteNote"), "warn", "New orders are paused. Existing orders can still be filled, cancelled and launched.");
     clearStatus(status);
     draw();
-  } catch (e) { setStatus(status, "error", "Could not load the orders: " + errorText(e)); if (!State.orders.length) $("orderList").textContent = ""; }
+  } catch (e) { if (mine === refreshes) { setStatus(status, "error", "Could not load the orders: " + errorText(e)); if (!State.orders.length) $("orderList").textContent = ""; } }
 }
 
 const FILTERS = {
@@ -302,7 +320,8 @@ function card(o) {
   const bits = bitsOf(o.mask), mine = App.user && same(o.customer, App.user), any = same(o.hash, Any.hash);
   const code = !mine ? null : any ? o.fill && savedAny(o.fill.mined) : savedCode(o.hash);
   if (any) row("Contract", o.launched && code ? code.label : o.launched ? "Chosen at launch" : "Any contract, chosen at launch");
-  else if (code) row("Contract", code.label);
+  else if (code) row("Contract", code.label + " (code saved in this browser)");
+  else if (mine) row("Contract", "Code not in this browser: launch with your backup file");
   row("Customer", link("/address/" + o.customer, mine ? "You" : short(o.customer)));
   if (o.payment > 0n) {
     row("Difficulty", `${bits % 4 ? (bits / 4).toFixed(1) : bits / 4} characters, ${aboutSpan(secondsFor(bits))} for ${GPU_NAME}`);
@@ -377,12 +396,12 @@ function actions(c, o, code) {
       await launchAt(status, o.fill, pick, false);
     };
     if (code) add("Launch at this address", true, () => launch(code));
-    else add("Launch with my order file", true, async () => {
+    else add("Launch with my backup file", true, async () => {
       const pick = await pickOrderFile(); if (!pick) return false;
       await launch(pick); saveCode(o.hash, pick.code, pick.label);
     });
   }
-  if (code && !same(o.hash, Any.hash) && !o.launched && o.state !== "refunded") add("Download code file", false, () => { download(o.hash, code.code, code.label); return false; });
+  if (code && !same(o.hash, Any.hash) && !o.launched && o.state !== "refunded") add("Download a copy", false, () => { download(o.hash, code.code, code.label, o.id, o.mask, o.pattern); return false; });
   if (bar.children.length) c.append(bar, status);
 }
 

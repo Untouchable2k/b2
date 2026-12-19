@@ -2,7 +2,8 @@
 "use strict";
 const GHS = 1.5, GPU_NAME = "one RTX 5070"; // what the time estimates assume
 const DAY = 86400;
-const reader = new ethers.JsonRpcProvider(CONFIG.rpc, Number(CONFIG.chainId), { staticNetwork: true });
+// No short-term cache: a read made just before a transaction must not be reused just after it
+const reader = new ethers.JsonRpcProvider(CONFIG.rpc, Number(CONFIG.chainId), { staticNetwork: true, cacheTimeout: -1 });
 const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }

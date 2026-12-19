@@ -147,8 +147,8 @@ function verifyBox(address) {
     const es = await etherscanHas(CONFIG.chainId), explorer = es?.url;
     line(el("b", "", "2. " + (explorer ? "Etherscan" : "Your chain's explorer")));
     if (!explorer) {
-      line(`Etherscan does not run an explorer for ${CHAIN_NAME}. If its explorer is Blockscout, step 1 is enough. Otherwise use its verify page`, ...(EXPLORER ? [": ", out(EXPLORER + "/address/" + address, "open it")] : []), ". The compiler settings and source are in this page's files: Solidity ", TEMPLATE_COMPILER, ", Standard-JSON input.");
-      if (what?.template) { body.lastChild.append(" ", downloadButton(what.template)); if (what.args) body.lastChild.append(" ", copyButton(what.args)); }
+      line(`Etherscan does not run an explorer for ${CHAIN_NAME}. If its explorer is Blockscout, step 1 is enough. Otherwise verify on its own page, with the details below.`);
+      if (what) manualPart(what, EXPLORER);
       return;
     }
     const keyInput = el("input"); keyInput.type = "password"; keyInput.placeholder = "Your Etherscan API key"; keyInput.autocomplete = "off"; keyInput.style.maxWidth = "320px";
@@ -186,13 +186,63 @@ function verifyBox(address) {
       }
       const tx = await App.signer.sendTransaction({ data: what.code });
       setStatus(status, "info", "Waiting for the copy to be confirmed...", tx.hash);
-      const copy = (await tx.wait()).contractAddress;
+      const copy = (await (typeof reader !== "undefined" ? reader : App.provider).waitForTransaction(tx.hash)).contractAddress;
       setStatus(status, "info", "Sending the copy's source to Etherscan. This can take a minute...");
       const r = await etherscanVerify(k, copy, source.json, what.compiler, source.id, what.args);
       if (r !== true) throw new Error("The copy is at " + copy + ", but Etherscan said: " + r);
       setStatus(status, "success", "The copy is verified. Etherscan shows your contract's source within a few minutes (look for Similar Match).");
     }));
     line(page, ". To add a logo and links there later, use Verify Address Ownership on Etherscan, signing with the wallet you launched from.");
+    manualPart(what, explorer);
+  }
+
+  /** Everything the explorer's verify form asks for, each ready to copy. Etherscan's website form is free on every chain. */
+  function manualPart(what, base) {
+    const box = el("details"); box.style.marginTop = "10px"; box.append(el("summary", "", "Verify by hand (free on every chain, even where the API needs a paid plan)"));
+    const direct = !what.any && !what.placeholder;
+    let target = direct ? address : null;
+    const rows = el("div"), say = (...parts) => { const p = el("p"); p.style.margin = "6px 0"; p.append(...parts); rows.append(p); return p; };
+    const field = (label, value, note = "") => {
+      const r = el("div"); r.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0";
+      const v = el("code", "", value.length > 90 ? value.slice(0, 44) + "…" + value.slice(-40) : value); v.style.wordBreak = "break-all";
+      r.append(el("b", "", label + ":"), v, button("Copy", async () => { try { await navigator.clipboard.writeText(value); setStatus(status, "success", label + " copied."); } catch { setStatus(status, "info", value); } }));
+      if (note) r.append(el("span", "", note)); rows.append(r);
+    };
+    const draw = () => {
+      rows.textContent = "";
+      if (!direct && !target) {
+        say(what.any ? "The launcher's loader placed this contract, so the explorer cannot check it directly. " : "This browser did not keep how it was launched. ",
+          "Launch one normal copy from your wallet (a little gas) and verify the copy with the details below. The explorer then shows your contract's source too, as a Similar Match.");
+        rows.append(button("Launch a copy", async () => {
+          if (!App.signer) throw new Error(`Connect your wallet on ${CHAIN_NAME} first.`);
+          await walletOnChain();
+          if (what.placeholder) { what.args = ethers.AbiCoder.defaultAbiCoder().encode(["string", "string", "address", "uint256"], ["Source copy", "COPY", App.user, 1n]).slice(2); what.code = what.template.code + what.args; }
+          setStatus(status, "info", "Launching the copy: confirm in your wallet...");
+          const tx = await App.signer.sendTransaction({ data: what.code });
+          setStatus(status, "info", "Waiting for the copy to be confirmed...", tx.hash);
+          target = (await (typeof reader !== "undefined" ? reader : App.provider).waitForTransaction(tx.hash)).contractAddress;
+          setStatus(status, "success", "The copy is at " + target + ". Verify it with the details below."); draw();
+        }));
+        return;
+      }
+      if (base) say("Open ", out(base + "/verifyContract?a=" + target, "the explorer's verify page"), " and fill it in:");
+      field("Contract address", ethers.getAddress(target), direct ? "" : "(the copy)");
+      field("Compiler type", "Solidity (Standard-Json-Input)");
+      field("Compiler version", what.compiler || "the version you built it with");
+      if (what.template) {
+        field("License", "MIT License (MIT)");
+        const r = say("Standard-JSON input file: "); r.append(button("Download it", async () => { const a = el("a"); a.href = URL.createObjectURL(new Blob([what.source], { type: "application/json" })); a.download = what.id.split(":")[1] + "-standard-json.json"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }), " then upload it on the form.");
+        field("Contract name, if asked", what.id);
+      } else say("Standard-JSON input file: your own, from when you built the contract (Foundry: forge verify-contract --show-standard-json-input; Hardhat: the build-info file's \"input\" part).");
+      if (what.args) {
+        field("Constructor arguments (ABI-encoded)", what.args, "Paste these, not the plain words.");
+        if (what.template?.id === TEMPLATES()[0].id) try {
+          const [n, sym, owner, supply] = ethers.AbiCoder.defaultAbiCoder().decode(["string", "string", "address", "uint256"], "0x" + what.args);
+          say(`They say: name "${n}", symbol "${sym}", owner ${owner}, supply ${ethers.formatUnits(supply, 18)}.`);
+        } catch {}
+      } else say("Constructor arguments: none" + (what.template ? "." : ", unless your contract takes some: then use the encoded ones you launched with."));
+    };
+    draw(); box.append(rows); body.append(box);
   }
 
   /** Asks for the person's Standard-JSON input file (or Hardhat build-info), then which contract in it */
@@ -208,11 +258,5 @@ function verifyBox(address) {
     return { json: JSON.stringify(j), id };
   }
 
-  function downloadButton(t) {
-    return button("Download source file", async () => { const a = el("a"); a.href = URL.createObjectURL(new Blob([t.source], { type: "application/json" })); a.download = t.id.split(":")[1] + "-standard-json.json"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); });
-  }
-  function copyButton(args) {
-    return button("Copy constructor arguments", async () => { try { await navigator.clipboard.writeText(args); setStatus(status, "success", "Copied."); } catch { setStatus(status, "info", args); } });
-  }
   return d;
 }

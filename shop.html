@@ -134,19 +134,21 @@ async function setup() {
   return false;
 }
 
+let refreshes = 0; // only the newest refresh writes: a slower one started earlier would show the old state
 async function refresh() {
   if (!ready) return;
-  const status = $("listStatus");
+  const status = $("listStatus"), mine = ++refreshes;
   try {
     if (!(await setup())) { State.items = []; clearStatus(status); draw(); $("list").textContent = ""; $("list").append(el("div", "small-note", `There is no shop on ${CHAIN_NAME} yet.`)); return; }
     const count = Number(await readShop.count()), items = [];
     for (let i = 0; i < count; i += 200) items.push(...await readShop.list(i, 200));
+    if (mine !== refreshes) return;
     State.items = items.map((x, order) => ({ id: BigInt(x.mined), address: x.mined, owner: x.holder, miner: x.miner, price: x.price, launched: BigInt(x.holder) === 0n, order, rare: rarity(x.mined.slice(2).toLowerCase()) }));
     const sale = State.items.filter((x) => x.price > 0n);
     $("statSale").textContent = String(sale.length); $("statAll").textContent = String(State.items.length); $("statLaunched").textContent = String(State.items.filter((x) => x.launched).length);
     $("statFloor").textContent = sale.length ? eth(sale.reduce((m, x) => (x.price < m ? x.price : m), sale[0].price)) : "-";
     clearStatus(status); draw();
-  } catch (e) { setStatus(status, "error", "Could not load the shop: " + errorText(e)); if (!State.items.length) $("list").textContent = ""; }
+  } catch (e) { if (mine === refreshes) { setStatus(status, "error", "Could not load the shop: " + errorText(e)); if (!State.items.length) $("list").textContent = ""; } }
 }
 
 const mineNow = (x) => App.user && !x.launched && same(x.owner, App.user);
